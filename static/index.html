@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PictureOrg</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">P</span><span class="brand-text">PictureOrg</span></div>
+    <nav>
+      <button class="nav-item active" data-view="photos" title="Photos">
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="8" height="8" rx="1"/>
+          <rect x="13" y="3" width="8" height="8" rx="1"/>
+          <rect x="3" y="13" width="8" height="8" rx="1"/>
+          <rect x="13" y="13" width="8" height="8" rx="1"/>
+        </svg>
+        <span>Photos</span>
+      </button>
+      <button class="nav-item" data-view="videos" title="Videos">
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="3" y="5" width="13" height="14" rx="2"/>
+          <path d="m16 10 5-3v10l-5-3z"/>
+        </svg>
+        <span>Videos</span>
+      </button>
+      <button class="nav-item" data-view="map" title="Places">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6 9 3l6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15m6-12v15"/><circle cx="15" cy="9" r="2"/></svg>
+        <span>Places</span>
+      </button>
+      <button class="nav-item" data-view="duplicates" title="Duplicates">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="12" height="14" rx="2"/><path d="M8 8h5M8 12h5M8 16h3M8 2h12a2 2 0 0 1 2 2v14"/></svg>
+        <span>Duplicates</span>
+      </button>
+      <button class="nav-item" data-view="people" title="People">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c.4-3.3 2.5-5 6-5s5.6 1.7 6 5"/><path d="M16 5.2a3 3 0 0 1 0 5.7M17 15c2.4.5 3.7 2.1 4 5"/></svg>
+        <span>People</span>
+      </button>
+      <button class="nav-item" data-view="albums" title="Albums">
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M4 5.5h15a1.5 1.5 0 0 1 1.5 1.5v11.5H5.5A1.5 1.5 0 0 1 4 17z"/>
+          <path d="M4 7.5h13.5M7 4v3.5"/>
+        </svg>
+        <span>Albums</span>
+      </button>
+      <button class="nav-item settings-link" data-view="settings" title="Settings">
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/>
+          <path d="m19.4 13.5 1.1.9-1.6 2.8-1.4-.5a7.9 7.9 0 0 1-1.5.9l-.2 1.5h-3.2l-.2-1.5a7.9 7.9 0 0 1-1.5-.9l-1.4.5-1.6-2.8 1.1-.9a7 7 0 0 1 0-1.8l-1.1-.9 1.6-2.8 1.4.5a7.9 7.9 0 0 1 1.5-.9l.2-1.5h3.2l.2 1.5a7.9 7.9 0 0 1 1.5.9l1.4-.5 1.6 2.8-1.1.9a7 7 0 0 1 0 1.8Z"/>
+        </svg>
+        <span>Settings</span>
+      </button>
+      <button id="toggle-sidebar" class="nav-item collapse-button" type="button" aria-label="Collapse navigation" title="Collapse navigation">
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="m14 5-7 7 7 7"/>
+          <path d="M20 5v14"/>
+        </svg>
+        <span>Collapse</span>
+      </button>
+    </nav>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <form id="search-form" class="search-form" role="search">
+        <input id="search" type="search" placeholder="Search name/path" aria-label="Search photos">
+        <button id="search-button" class="search-button" type="submit" aria-label="Search" title="Search">⌕</button>
+      </form>
+      <div class="advanced-filters" aria-label="Photo filters">
+        <label>From <input id="date-from" type="date"></label>
+        <label>To <input id="date-to" type="date"></label>
+        <label>Sort <select id="sort-order" aria-label="Sort photos"><option value="modified_desc">Modified ↓</option><option value="name_asc">Name A–Z</option></select></label>
+        <button id="clear-filters" class="folder-action" type="button">Clear filters</button>
+      </div>
+      <div class="size-control" aria-label="Gallery thumbnail size">
+        <button id="size-smaller" class="size-button" type="button" aria-label="Make previews smaller" title="Make previews smaller">−</button>
+        <input id="thumbnail-size" type="range" min="0" max="100" step="1" value="50" aria-label="Thumbnail size" title="Adjust preview size">
+        <button id="size-larger" class="size-button" type="button" aria-label="Make previews larger" title="Make previews larger">+</button>
+        <output id="size-value" for="thumbnail-size">50%</output>
+      </div>
+      <button id="scan-button" class="primary">Scan Now</button>
+      <div id="scan-mini" class="scan-mini" aria-live="polite">
+        <output id="scan-mini-percent">100%</output>
+      </div>
+    </header>
+
+    <div id="selection-toolbar" class="selection-toolbar hidden" aria-live="polite">
+      <span id="selection-count" class="selection-count"></span>
+      <select id="album-target" aria-label="Choose an album"></select>
+      <button id="add-to-album" class="folder-action" type="button">Add to album</button>
+      <button id="create-album-from-selection" class="folder-action" type="button">Create phase/event album</button>
+      <button id="clear-selection" class="folder-action" type="button">Clear selection</button>
+    </div>
+
+    <section id="photos-view" class="view">
+      <div class="summary">
+        <h1>Photos</h1>
+        <span id="photo-stats"></span>
+      </div>
+      <div id="photo-grid" class="photo-grid timeline-grid"></div>
+      <div id="photo-load-more" class="load-more-status" aria-live="polite"></div>
+      <div id="photo-empty-state" class="empty hidden">
+        Add folders, then scan to build your library.
+      </div>
+    </section>
+
+    <section id="videos-view" class="view hidden">
+      <div class="summary">
+        <h1>Videos</h1>
+        <span id="video-stats"></span>
+      </div>
+      <div id="video-grid" class="photo-grid"></div>
+      <div id="video-load-more" class="load-more-status" aria-live="polite"></div>
+      <div id="video-empty-state" class="empty hidden">
+        No videos yet. Add folders in Settings, then scan your library.
+      </div>
+    </section>
+
+    <section id="map-view" class="view hidden">
+      <div class="summary"><h1>Places</h1><span id="map-stats" class="settings-description"></span></div>
+      <p class="settings-description map-intro">Explore photos with embedded GPS coordinates. Photo coordinates stay in your local PictureOrg database. Map tiles are loaded from OpenStreetMap, so the map provider can see which map areas your browser requests.</p>
+      <div id="photo-map" role="application" aria-label="Map of geotagged photos"></div>
+      <div id="map-empty" class="empty hidden">No photos with GPS coordinates found. Photos need embedded location metadata to appear here.</div>
+      <div id="map-photo-results" class="map-photo-results"></div>
+    </section>
+
+    <section id="duplicates-view" class="view hidden">
+      <div class="summary">
+        <h1>Duplicate photos & videos</h1>
+        <button id="duplicate-scan-button" class="primary" type="button">Scan for duplicates</button>
+      </div>
+      <p class="settings-description duplicate-intro">Find byte-for-byte identical files, including copies with different filenames or in different folders. Original files are never changed or deleted.</p>
+      <section id="duplicate-progress" class="scan-overview hidden" aria-live="polite">
+        <div class="scan-overview-heading"><strong id="duplicate-status-text">Preparing duplicate scan…</strong><span id="duplicate-progress-count"></span></div>
+        <progress id="duplicate-progress-bar"></progress>
+      </section>
+      <div id="duplicate-summary" class="duplicate-summary"></div>
+      <div id="duplicate-groups" class="duplicate-groups"></div>
+      <div id="duplicate-empty" class="empty hidden">No exact duplicates found. Run a scan to check your library.</div>
+      <section class="similar-section">
+        <div class="summary similar-heading">
+          <div><h2>Visually similar photos</h2><p class="settings-description">Find resized, recompressed and near-identical photographs. Similarity is a suggestion, not proof of duplication.</p></div>
+          <button id="similar-scan-button" class="primary" type="button">Scan for similar photos</button>
+        </div>
+        <section id="similar-progress" class="scan-overview hidden" aria-live="polite">
+          <div class="scan-overview-heading"><strong id="similar-status-text">Preparing similarity scan…</strong><span id="similar-progress-count"></span></div>
+          <progress id="similar-progress-bar"></progress>
+        </section>
+        <div id="similar-summary" class="duplicate-summary">Not scanned yet.</div>
+        <div id="similar-groups" class="duplicate-groups"></div>
+        <div id="similar-empty" class="empty hidden">No visually similar photo groups found. Run a scan to check your library.</div>
+      </section>
+    </section>
+
+    <section id="people-view" class="view hidden">
+      <div class="summary">
+        <h1>People</h1>
+        <div class="people-actions"><button id="face-benchmark-button" type="button">Benchmark CPU</button><button id="face-scan-button" class="primary" type="button">Scan faces</button></div>
+      </div>
+      <p class="settings-description">Face detection and grouping run locally on this computer. Review suggested groups and give people names. Similarity is not proof of identity.</p>
+      <section id="face-progress" class="scan-overview hidden" aria-live="polite">
+        <div class="scan-overview-heading"><strong id="face-status-text">Preparing face scan…</strong><span id="face-progress-count"></span></div>
+        <progress id="face-progress-bar"></progress>
+      </section>
+      <div id="face-benchmark-result" class="settings-description"></div>
+      <div id="people-grid" class="people-grid"></div>
+      <section id="person-detail" class="person-detail hidden"></section>
+      <div id="people-empty" class="empty">No people groups yet. Add the two ONNX models to the models folder, then scan faces.</div>
+    </section>
+
+    <section id="albums-view" class="view hidden">
+      <div class="summary">
+        <h1>Albums</h1>
+        <span class="settings-description">Create event or life-phase albums, or browse automatic groups.</span>
+        <button id="create-album" class="primary" type="button">Create album</button>
+      </div>
+      <p class="album-location-note">Location groups use source folders and embedded GPS rounded to about 1 km. GPS stays on this device; no online geocoding is used.</p>
+      <div id="album-browser">
+        <div id="album-groups" class="album-groups"></div>
+        <div id="album-empty" class="empty hidden">No photos are indexed yet. Add folders in Settings and scan them to build albums.</div>
+      </div>
+      <section id="album-detail" class="album-detail hidden">
+        <div class="album-detail-heading">
+          <button id="back-to-albums" class="folder-action" type="button">All albums</button>
+          <div class="album-detail-title">
+            <h2 id="album-title"></h2>
+            <span id="album-subtitle"></span>
+          </div>
+          <div class="album-actions">
+            <button id="edit-album" class="folder-action hidden" type="button">Edit details</button>
+            <button id="remove-selected-album-items" class="folder-action hidden" type="button">Remove selected</button>
+            <button id="album-slideshow" class="folder-action" type="button">Slideshow</button>
+            <button id="delete-album" class="remove-folder hidden" type="button">Delete album</button>
+          </div>
+        </div>
+        <div id="album-photo-grid" class="photo-grid"></div>
+        <div id="album-photo-empty" class="empty hidden">This album has no indexed media.</div>
+      </section>
+    </section>
+
+    <section id="settings-view" class="view hidden">
+      <div class="summary">
+        <h1>Settings</h1>
+        <span class="settings-description">Manage the folders included in your photo library.</span>
+        <button id="add-folder" class="icon-button" title="Add folder">+</button>
+      </div>
+      <section id="scan-overview" class="scan-overview hidden" aria-live="polite">
+        <div class="scan-overview-heading">
+          <strong id="scan-message"></strong>
+          <span id="scan-counts"></span>
+        </div>
+        <progress id="scan-progress" max="100"></progress>
+        <div id="scan-current-folder" class="scan-current-folder"></div>
+      </section>
+      <div class="scan-settings">
+        <label for="scan-interval">Automatic scanning</label>
+        <select id="scan-interval">
+          <option value="off">Off (manual only)</option>
+          <option value="30m">Every 30 minutes</option>
+          <option value="1h">Every hour</option>
+          <option value="1d">Every 24 hours</option>
+          <option value="30d">Every 30 days</option>
+        </select>
+        <p>Scheduled scans run only while the PictureOrg server is running. The first run starts after the selected interval; a scheduled run is skipped if another scan is active.</p>
+      </div>
+      <div id="folder-list" class="folder-list"></div>
+    </section>
+  </main>
+
+  <dialog id="photo-dialog">
+    <button id="close-dialog" class="close" aria-label="Close">&times;</button>
+    <div class="viewer-toolbar">
+      <span id="viewer-position"></span>
+      <div>
+        <button id="viewer-prev" class="folder-action" type="button" aria-label="Previous photo">←</button>
+        <button id="viewer-zoom-out" class="folder-action" type="button" aria-label="Zoom out">−</button>
+        <button id="viewer-zoom-reset" class="folder-action" type="button">100%</button>
+        <button id="viewer-zoom-in" class="folder-action" type="button" aria-label="Zoom in">+</button>
+        <button id="viewer-next" class="folder-action" type="button" aria-label="Next photo">→</button>
+        <button id="viewer-slideshow-toggle" class="folder-action hidden" type="button">Pause slideshow</button>
+      </div>
+    </div>
+    <div id="dialog-content"></div>
+  </dialog>
+
+  <dialog id="create-album-dialog" class="album-dialog">
+    <form id="create-album-form">
+      <h2>Create album</h2>
+      <label for="album-name">Album name</label>
+      <input id="album-name" type="text" maxlength="120" required placeholder="e.g. Summer trip">
+      <label for="album-parent">Parent album (optional)</label>
+      <select id="album-parent"><option value="">No parent</option></select>
+      <label for="album-category">Category</label>
+      <select id="album-category">
+        <option value="phase">Event or life phase</option>
+        <option value="custom">Custom</option>
+      </select>
+      <div class="album-dialog-actions">
+        <button id="cancel-create-album" class="folder-action" type="button">Cancel</button>
+        <button class="primary" type="submit">Create</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="edit-album-dialog" class="album-dialog">
+    <form id="edit-album-form">
+      <h2>Edit album</h2>
+      <label for="edit-album-name">Name</label><input id="edit-album-name" maxlength="120" required>
+      <label for="edit-album-description">Description</label><textarea id="edit-album-description" maxlength="1000" rows="3"></textarea>
+      <label for="edit-album-parent">Parent album</label><select id="edit-album-parent"><option value="">No parent</option></select>
+      <div class="album-dialog-actions"><button id="cancel-edit-album" class="folder-action" type="button">Cancel</button><button class="primary" type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
