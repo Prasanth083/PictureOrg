@@ -8,6 +8,7 @@ import re
 import copy
 import sqlite3
 import subprocess
+import socket
 import threading
 import time
 import uuid
@@ -110,6 +111,224 @@ def db() -> sqlite3.Connection:
     return connection
 
 
+def normalize_capture_date(value: str | None) -> str | None:
+    """Normalize common EXIF/ISO capture-date strings; reject invalid dates."""
+    if not value:
+        return None
+    raw = str(value).replace("\x00", "").strip()
+    candidates = [
+        raw.replace("T", " ").replace("Z", ""),
+        raw.replace(":", "-", 2),
+        raw.replace("/", "-"),
+        raw,
+    ]
+    datetime_formats = (
+        "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f",
+        "%Y%m%d %H%M%S",
+    )
+    for candidate in candidates:
+        candidate = candidate.strip()
+        # Parse full date/time first so an ISO timestamp with timezone is not
+        # accidentally reduced to date-only before its time can be considered.
+        for fmt in datetime_formats:
+            try:
+                parsed = datetime.strptime(candidate[:19] if fmt.endswith("%S") else candidate, fmt)
+                return parsed.strftime("%Y-%m-%d %H:%M:%S")
+            except (ValueError, TypeError):
+                continue
+    date_formats = ("%Y-%m-%d", "%Y-%m", "%Y%m%d")
+    for candidate in candidates:
+        for fmt in date_formats:
+            try:
+                parsed = datetime.strptime(candidate[:len(datetime.now().strftime(fmt))], fmt)
+                return parsed.strftime("%Y-%m-%d 00:00:00")
+            except (ValueError, TypeError):
+                continue
+    return None
+
+
+def thumbnail_relative_path(photo_id: int, taken_at: str | None) -> str:
+    """Return a stable year/month cache path; unknown dates are kept separate."""
+    normalized = normalize_capture_date(taken_at)
+    folder = Path(normalized[:4], normalized[5:7]) if normalized else Path("unknown-date")
+    return (folder / f"{int(photo_id)}.jpg").as_posix()
+
+
+def thumbnail_file(relative_path: str | None, photo_id: int) -> Path:
+    """Resolve a DB-relative thumbnail path safely inside the thumbnail cache."""
+    candidate = (THUMB_DIR / relative_path).resolve() if relative_path else (THUMB_DIR / f"{photo_id}.jpg").resolve()
+    if not candidate.is_relative_to(THUMB_DIR.resolve()):
+        raise ValueError("Invalid thumbnail path in database")
+    return candidate
+
+
+def _move_cache_file(source: Path, target: Path) -> bool:
+    """Move a cache file safely; return True only when a move occurred."""
+    if source == target or not source.is_file():
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if target.exists():
+            # Both files represent the same stable media/face ID. Keep destination.
+            source.unlink(missing_ok=True)
+        else:
+            source.replace(target)
+        return True
+    except OSError:
+        return False
+
+
+def _recover_capture_date_from_original(path_value: str | None) -> str | None:
+    if not path_value:
+        return None
+    try:
+        with Image.open(path_value) as image:
+            metadata = exif_metadata(image)
+        return normalize_capture_date(metadata.get("taken_at"))
+    except Exception:
+        return None
+
+
+def _index_thumbnail_files() -> dict[str, list[Path]]:
+    """Walk the cache once and index JPEG paths by filename."""
+    index: dict[str, list[Path]] = {}
+    if not THUMB_DIR.exists():
+        return index
+    for path in THUMB_DIR.rglob("*.jpg"):
+        if path.is_file():
+            index.setdefault(path.name.lower(), []).append(path.resolve())
+    return index
+
+
+def migrate_thumbnail_storage(connection: sqlite3.Connection) -> dict:
+    """Reconcile photo thumbnails using a single filesystem index.
+
+    The previous implementation recursively searched the entire cache once
+    per photo. That scales quadratically for large libraries. This version
+    performs one directory walk and then uses filename lookups per record.
+    Existing cache files are moved, never regenerated.
+    """
+    report = {"photos_checked": 0, "photo_thumbnails_moved": 0,
+              "dates_recovered_from_exif": 0, "photos_still_undated": 0,
+              "photo_thumbnails_missing": 0}
+    rows = connection.execute("SELECT id, path, taken_at, thumbnail_path FROM photos ORDER BY id").fetchall()
+    print(f"Thumbnail reconciliation: indexing cache for {len(rows)} photos...", flush=True)
+    file_index = _index_thumbnail_files()
+    for row in rows:
+        report["photos_checked"] += 1
+        photo_id = int(row["id"])
+        taken_at = normalize_capture_date(row["taken_at"])
+        if not taken_at:
+            taken_at = _recover_capture_date_from_original(row["path"])
+            if taken_at:
+                connection.execute("UPDATE photos SET taken_at=? WHERE id=?", (taken_at, photo_id))
+                report["dates_recovered_from_exif"] += 1
+        if not taken_at:
+            report["photos_still_undated"] += 1
+        desired_relative = thumbnail_relative_path(photo_id, taken_at)
+        target = thumbnail_file(desired_relative, photo_id)
+        candidates: list[Path] = []
+        if row["thumbnail_path"]:
+            candidates.append(thumbnail_file(row["thumbnail_path"], photo_id))
+        candidates.extend(path for path in file_index.get(f"{photo_id}.jpg", [])
+                          if "faces" not in path.relative_to(THUMB_DIR).parts)
+        unique = list(dict.fromkeys(candidates))
+        moved = False
+        for source in unique:
+            if source != target and source.is_file():
+                moved = _move_cache_file(source, target) or moved
+        if moved:
+            report["photo_thumbnails_moved"] += 1
+        if not target.is_file():
+            report["photo_thumbnails_missing"] += 1
+        if row["thumbnail_path"] != desired_relative:
+            connection.execute("UPDATE photos SET thumbnail_path=? WHERE id=?", (desired_relative, photo_id))
+        if report["photos_checked"] % 1000 == 0:
+            print(f"Thumbnail reconciliation: checked {report['photos_checked']}/{len(rows)} photos...", flush=True)
+    return report
+
+
+def face_thumbnail_relative_path(face_id: int, person_id: int | None) -> str:
+    """Return person-organized cache path; face ID remains the file identity."""
+    if person_id is None:
+        return (Path("faces") / "unassigned" / f"face_{int(face_id)}.jpg").as_posix()
+    return (Path("faces") / "persons" / f"person_{int(person_id)}" / f"face_{int(face_id)}.jpg").as_posix()
+
+
+def face_thumbnail_file(relative_path: str) -> Path:
+    candidate = (THUMB_DIR / relative_path).resolve()
+    if not candidate.is_relative_to(THUMB_DIR.resolve()):
+        raise ValueError("Invalid face thumbnail path")
+    return candidate
+
+
+def migrate_face_thumbnail_storage(connection: sqlite3.Connection) -> dict:
+    """Reconcile face crops by face ID using the same single-pass cache index."""
+    report = {"faces_checked": 0, "face_thumbnails_moved": 0,
+              "face_thumbnails_missing": 0, "orphaned_face_thumbnails": 0}
+    rows = connection.execute("SELECT id, person_id FROM faces ORDER BY id").fetchall()
+    print(f"Thumbnail reconciliation: indexing face crops for {len(rows)} faces...", flush=True)
+    file_index = _index_thumbnail_files()
+    face_root = THUMB_DIR / "faces"
+    known_names = {f"face_{int(row['id'])}.jpg".lower() for row in rows}
+    for row in rows:
+        report["faces_checked"] += 1
+        face_id = int(row["id"])
+        person_id = int(row["person_id"]) if row["person_id"] is not None else None
+        filename = f"face_{face_id}.jpg".lower()
+        target = face_thumbnail_file(face_thumbnail_relative_path(face_id, person_id))
+        moved = False
+        for source in file_index.get(filename, []):
+            if source != target and source.is_file():
+                moved = _move_cache_file(source, target) or moved
+        if moved:
+            report["face_thumbnails_moved"] += 1
+        if not target.is_file():
+            report["face_thumbnails_missing"] += 1
+        if report["faces_checked"] % 1000 == 0:
+            print(f"Thumbnail reconciliation: checked {report['faces_checked']}/{len(rows)} faces...", flush=True)
+
+    # Preserve crops with no database face row in an inspection folder.
+    orphan_root = face_root / "orphaned"
+    for filename, paths in file_index.items():
+        if not re.fullmatch(r"face_\d+\.jpg", filename) or filename in known_names:
+            continue
+        for source in paths:
+            if "orphaned" in source.relative_to(THUMB_DIR).parts:
+                continue
+            if _move_cache_file(source, orphan_root / source.name):
+                report["orphaned_face_thumbnails"] += 1
+    return report
+
+
+def write_thumbnail_reconciliation_report(photo_report: dict, face_report: dict) -> dict:
+    report = {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "photo_thumbnails": photo_report,
+        "face_thumbnails": face_report,
+        "notes": [
+            "Only cache thumbnails were moved; original media files were not modified.",
+            "Capture dates were recovered from original-file EXIF where available.",
+            "File-system modified dates were not substituted for capture dates.",
+            "Unmatched face crops were preserved under thumbnails/faces/orphaned for review.",
+        ],
+    }
+    report_path = DATA_DIR / "thumbnail_reconciliation_report.json"
+    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
+def move_face_thumbnail_to_person(face_id: int, person_id: int | None) -> None:
+    filename = f"face_{int(face_id)}.jpg"
+    root = THUMB_DIR / "faces"
+    target = face_thumbnail_file(face_thumbnail_relative_path(face_id, person_id))
+    if not root.exists():
+        return
+    sources = [path for path in root.rglob(filename) if path != target and path.is_file()]
+    for source in sources:
+        _move_cache_file(source, target)
+
+
 def init_db() -> None:
     with db() as connection:
         connection.executescript(
@@ -190,6 +409,10 @@ def init_db() -> None:
             connection.execute("ALTER TABLE photos ADD COLUMN p_hash TEXT")
         if "missing_since" not in columns:
             connection.execute("ALTER TABLE photos ADD COLUMN missing_since TEXT")
+        if "thumbnail_path" not in columns:
+            connection.execute("ALTER TABLE photos ADD COLUMN thumbnail_path TEXT")
+        # One-time, non-destructive cache migration. Existing JPEGs are moved, not regenerated.
+        photo_thumbnail_report = migrate_thumbnail_storage(connection)
         # Existing missing records predate this retention policy. Start their
         # one-week grace period at migration time rather than guessing their age.
         migration_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -241,6 +464,18 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_face_feedback_person ON face_feedback(person_id);
             CREATE INDEX IF NOT EXISTS idx_face_feedback_avoid ON face_feedback(avoid_person_id);
         """)
+        face_thumbnail_report = migrate_face_thumbnail_storage(connection)
+        write_thumbnail_reconciliation_report(photo_thumbnail_report, face_thumbnail_report)
+        print(
+            "Thumbnail reconciliation: "
+            f"{photo_thumbnail_report['photo_thumbnails_moved']} photo thumbnails moved; "
+            f"{photo_thumbnail_report['dates_recovered_from_exif']} dates recovered from EXIF; "
+            f"{photo_thumbnail_report['photos_still_undated']} photos remain undated; "
+            f"{face_thumbnail_report['face_thumbnails_moved']} face thumbnails moved; "
+            f"{face_thumbnail_report['orphaned_face_thumbnails']} orphaned face crops preserved. "
+            f"Report: {DATA_DIR / 'thumbnail_reconciliation_report.json'}",
+            flush=True,
+        )
 
 
 def get_album_catalog() -> dict:
@@ -666,49 +901,42 @@ def sha256_file(path: Path) -> str:
 
 
 def create_thumbnail(
-    path: Path, photo_id: int, sha256: str | None, force: bool = False
+    path: Path, photo_id: int, sha256: str | None, force: bool = False,
+    taken_at: str | None = None, existing_relative_path: str | None = None,
 ) -> Path:
-    thumb = THUMB_DIR / f"{photo_id}.jpg"
+    relative = thumbnail_relative_path(photo_id, taken_at)
+    thumb = thumbnail_file(relative, photo_id)
+    thumb.parent.mkdir(parents=True, exist_ok=True)
     if thumb.exists() and thumb.stat().st_size > 0 and not force:
         return thumb
+    # Reuse an older cache location when a photo's date metadata has changed.
+    if existing_relative_path and existing_relative_path != relative:
+        old_thumb = thumbnail_file(existing_relative_path, photo_id)
+        if old_thumb.is_file() and old_thumb.stat().st_size > 0 and not force:
+            try:
+                old_thumb.replace(thumb)
+                return thumb
+            except OSError:
+                pass
+    temporary_thumb = thumb.with_name(f"{photo_id}.tmp.jpg")
     if path.suffix.lower() in VIDEO_EXTENSIONS:
         import imageio_ffmpeg
 
-        temporary_thumb = THUMB_DIR / f"{photo_id}.tmp.jpg"
         last_error = "No video frame could be extracted"
         for seek_seconds in ("1", "0"):
             result = subprocess.run(
-                [
-                    imageio_ffmpeg.get_ffmpeg_exe(),
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-ss",
-                    seek_seconds,
-                    "-i",
-                    str(path),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=420:420:force_original_aspect_ratio=decrease",
-                    "-q:v",
-                    "3",
-                    "-y",
-                    str(temporary_thumb),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=90,
-                check=False,
+                [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-hide_banner",
+                 "-loglevel", "error", "-ss", seek_seconds, "-i", str(path),
+                 "-frames:v", "1",
+                 "-vf", "scale=420:420:force_original_aspect_ratio=decrease",
+                 "-q:v", "3", "-y", str(temporary_thumb)],
+                capture_output=True, text=True, timeout=90, check=False,
             )
             if result.returncode == 0 and temporary_thumb.exists() and temporary_thumb.stat().st_size:
                 temporary_thumb.replace(thumb)
                 return thumb
             last_error = result.stderr.strip() or last_error
             temporary_thumb.unlink(missing_ok=True)
-        # A damaged or incomplete video must not break the gallery API.
-        # Cache a neutral placeholder so repeated requests do not retry FFmpeg.
         placeholder = Image.new("RGB", (420, 260), (38, 42, 50))
         draw = ImageDraw.Draw(placeholder)
         draw.rectangle((174, 92, 246, 168), outline=(190, 198, 210), width=5)
@@ -828,10 +1056,12 @@ def cleanup_expired_missing_photos(retention_days: int = 7) -> int:
     with db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         rows = connection.execute(
-            "SELECT id FROM photos WHERE missing=1 AND missing_since IS NOT NULL AND missing_since<=?",
+            "SELECT id, thumbnail_path FROM photos WHERE missing=1 AND missing_since IS NOT NULL AND missing_since<=?",
             (cutoff_text,),
         ).fetchall()
         removed_ids = [int(row["id"]) for row in rows]
+        removed_thumbnail_paths = [(int(row["id"]), row["thumbnail_path"]) for row in rows]
+        removed_face_ids: list[int] = []
         if removed_ids:
             placeholders = ",".join("?" for _ in removed_ids)
             # Clear album cover pointers before deleting membership and photo rows.
@@ -841,12 +1071,29 @@ def cleanup_expired_missing_photos(retention_days: int = 7) -> int:
             )
             connection.execute(f"DELETE FROM album_photos WHERE photo_id IN ({placeholders})", removed_ids)
             connection.execute(f"DELETE FROM similar_photo_groups WHERE photo_id IN ({placeholders})", removed_ids)
+            removed_face_ids = [int(row[0]) for row in connection.execute(
+                f"SELECT id FROM faces WHERE photo_id IN ({placeholders})", removed_ids
+            ).fetchall()]
             connection.execute(f"DELETE FROM faces WHERE photo_id IN ({placeholders})", removed_ids)
             connection.execute(f"DELETE FROM photos WHERE id IN ({placeholders}) AND missing=1", removed_ids)
     # Never delete original media. Only app-generated cached thumbnail files.
-    for photo_id in removed_ids:
-        (THUMB_DIR / f"{photo_id}.jpg").unlink(missing_ok=True)
-        (THUMB_DIR / f"{photo_id}.tmp.jpg").unlink(missing_ok=True)
+    for photo_id, relative_path in removed_thumbnail_paths:
+        try:
+            thumb = thumbnail_file(relative_path, photo_id)
+            thumb.unlink(missing_ok=True)
+            thumb.with_name(f"{photo_id}.tmp.jpg").unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+    for face_id in removed_face_ids:
+        try:
+            # Remove only the generated ID-based face cache and legacy copies.
+            face_root = THUMB_DIR / "faces"
+            if face_root.exists():
+                for candidate in face_root.rglob(f"face_{face_id}.jpg"):
+                    candidate.unlink(missing_ok=True)
+            (THUMB_DIR / f"face_{face_id}.jpg").unlink(missing_ok=True)
+        except OSError:
+            pass
     if removed_ids:
         print(f"Cleaned up {len(removed_ids)} media records missing for over {retention_days} days.", flush=True)
     return len(removed_ids)
@@ -1045,7 +1292,21 @@ def scan_location(raw: str, control: dict) -> None:
                     photo_id = cursor.lastrowid
                     force_thumbnail = False
                 try:
-                    create_thumbnail(path, photo_id, digest, force=force_thumbnail)
+                    old_thumb_path = existing["thumbnail_path"] if existing and "thumbnail_path" in existing.keys() else None
+                    thumb = create_thumbnail(
+                        path, photo_id, digest, force=force_thumbnail,
+                        taken_at=metadata.get("taken_at"), existing_relative_path=old_thumb_path,
+                    )
+                    new_relative_path = thumb.relative_to(THUMB_DIR).as_posix()
+                    connection.execute(
+                        "UPDATE photos SET thumbnail_path=? WHERE id=?",
+                        (new_relative_path, photo_id),
+                    )
+                    if old_thumb_path and old_thumb_path != new_relative_path:
+                        try:
+                            thumbnail_file(old_thumb_path, photo_id).unlink(missing_ok=True)
+                        except (OSError, ValueError):
+                            pass
                 except Exception as exc:
                     preview_errors.append({"path": resolved, "reason": str(exc)})
 
@@ -1864,12 +2125,14 @@ def get_person_faces(person_id: int):
 def make_face_crop(face_id: int) -> Path | None:
     with db() as connection:
         row = connection.execute("""
-            SELECT f.x,f.y,f.width,f.height,p.path FROM faces f
+            SELECT f.x,f.y,f.width,f.height,f.person_id,p.path,p.taken_at FROM faces f
             JOIN photos p ON p.id=f.photo_id WHERE f.id=? AND p.missing=0
         """, (face_id,)).fetchone()
     if not row:
         return None
-    target = THUMB_DIR / f"face_{face_id}.jpg"
+    relative = face_thumbnail_relative_path(face_id, row["person_id"])
+    target = face_thumbnail_file(relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and target.stat().st_mtime >= Path(row['path']).stat().st_mtime:
         return target
     try:
@@ -1969,11 +2232,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                         (embedding, person_id, avoid_person_id, feedback_type, created_at)
                         SELECT embedding, ?, NULL, 'merge', ? FROM faces WHERE person_id=?""",
                         (target_id, datetime.now(timezone.utc).isoformat(timespec="seconds"), source_id))
+                    moved_face_ids = [int(r[0]) for r in connection.execute("SELECT id FROM faces WHERE person_id=?", (source_id,)).fetchall()]
                     connection.execute("UPDATE faces SET person_id=? WHERE person_id=?", (target_id, source_id))
                     connection.execute("UPDATE face_feedback SET person_id=? WHERE person_id=?", (target_id, source_id))
                     connection.execute("UPDATE face_feedback SET avoid_person_id=? WHERE avoid_person_id=?", (target_id, source_id))
                     connection.execute("DELETE FROM face_feedback WHERE person_id=avoid_person_id")
                     connection.execute("DELETE FROM people WHERE id=?", (source_id,))
+                for moved_face_id in moved_face_ids:
+                    move_face_thumbnail_to_person(moved_face_id, target_id)
                 send_json(self,200,{"status":"merged","person_id":target_id})
             except LookupError: send_json(self,404,{"error":"Person not found"})
             except Exception: send_json(self,400,{"error":"Provide a valid target_id"})
@@ -2001,6 +2267,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                         (embedding, person_id, avoid_person_id, feedback_type, created_at)
                         VALUES (?, ?, ?, 'split', ?)""",
                         [(row["embedding"], new_id, source_id, now) for row in rows])
+                for moved_face_id in face_ids:
+                    move_face_thumbnail_to_person(moved_face_id, new_id)
                 send_json(self, 200, {"status":"split", "person_id":new_id, "faces_moved":len(rows)})
             except Exception as exc:
                 send_json(self, 400, {"error":str(exc)})
@@ -2030,6 +2298,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     connection.execute(
                         f"UPDATE faces SET person_id=? WHERE person_id=? AND id IN ({placeholders})",
                         [target_id, source_id, *face_ids])
+                for moved_face_id in face_ids:
+                    move_face_thumbnail_to_person(moved_face_id, target_id)
                 send_json(self, 200, {"status":"merged", "target_id":target_id, "faces_moved":len(rows)})
             except LookupError as exc:
                 send_json(self, 404, {"error":str(exc)})
@@ -2053,6 +2323,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         VALUES (?, ?, ?, 'split', ?)""",
                         (face["embedding"], new_id, old_person_id,
                          datetime.now(timezone.utc).isoformat(timespec="seconds")))
+                move_face_thumbnail_to_person(face_id, new_id)
                 send_json(self,200,{"status":"split","person_id":new_id})
             except LookupError: send_json(self,404,{"error":"Face not found"})
             except Exception as exc: send_json(self,400,{"error":str(exc)})
@@ -2637,13 +2908,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     send_json(self, 400, {"error": "date_from must be YYYY-MM-DD"})
                     return
-            params.extend([limit, offset])
+            params.extend([limit + 1, offset])
             order_sql = "mtime_ns DESC, filename COLLATE NOCASE ASC" if sort_order == "modified_desc" else "filename COLLATE NOCASE ASC, mtime_ns DESC"
             sql += f" ORDER BY {order_sql} LIMIT ? OFFSET ?"
 
             with db() as connection:
                 rows = connection.execute(sql, params).fetchall()
-            send_json(self, 200, {"photos": [dict(row) for row in rows]})
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            send_json(self, 200, {"photos": [dict(row) for row in rows], "has_more": has_more})
             return
 
         if path.startswith("/api/photos/") and path.endswith("/thumbnail"):
@@ -2654,12 +2927,18 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             with db() as connection:
                 row = connection.execute(
-                    "SELECT path, sha256 FROM photos WHERE id=?", (photo_id,)
+                    "SELECT path, sha256, taken_at, thumbnail_path FROM photos WHERE id=?", (photo_id,)
                 ).fetchone()
             if not row:
                 self.send_error(404)
                 return
-            thumb = create_thumbnail(Path(row["path"]), photo_id, row["sha256"])
+            thumb = create_thumbnail(
+                Path(row["path"]), photo_id, row["sha256"],
+                taken_at=row["taken_at"], existing_relative_path=row["thumbnail_path"],
+            )
+            with db() as connection:
+                connection.execute("UPDATE photos SET thumbnail_path=? WHERE id=?",
+                                   (thumb.relative_to(THUMB_DIR).as_posix(), photo_id))
             send_file(self, thumb)
             return
 
@@ -2686,7 +2965,33 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_error(404)
 
 
-def run(host: str = "127.0.0.1", port: int = 41731):
+def get_lan_ipv4_addresses() -> list[str]:
+    """Return usable LAN IPv4 addresses for displaying to the user."""
+    addresses: set[str] = set()
+    # Ask the OS which local interface it would use for an outbound IPv4 route.
+    # UDP connect does not send a packet; it only resolves the route locally.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 80))  # TEST-NET address; no traffic is sent.
+        address = probe.getsockname()[0]
+        if address and not address.startswith("127."):
+            addresses.add(address)
+    except OSError:
+        pass
+    finally:
+        probe.close()
+
+    # Also include active IPv4 addresses reported for the machine hostname.
+    try:
+        for address in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if address and not address.startswith("127.") and not address.startswith("169.254."):
+                addresses.add(address)
+    except OSError:
+        pass
+    return sorted(addresses)
+
+
+def run(host: str = "0.0.0.0", port: int = 41731):
     init_db()
     cleanup_expired_missing_photos()
     load_scan_status()
@@ -2699,8 +3004,19 @@ def run(host: str = "127.0.0.1", port: int = 41731):
         name="PictureOrgScanScheduler",
         daemon=True,
     ).start()
-    print(f"PictureOrg is running at http://{host}:{port}")
-    print("Press Ctrl+C to stop.")
+    print("\nPictureOrg is running.", flush=True)
+    print(f"  This PC: http://127.0.0.1:{port}", flush=True)
+    lan_addresses = get_lan_ipv4_addresses()
+    if lan_addresses:
+        print("  Other devices on the same Wi-Fi/LAN:", flush=True)
+        for address in lan_addresses:
+            print(f"    http://{address}:{port}", flush=True)
+    else:
+        print("  LAN address could not be detected. Check ipconfig for this PC's IPv4 address.", flush=True)
+    print("\nNetwork access is limited by Windows Firewall and your Wi-Fi network.", flush=True)
+    print("Anyone allowed onto this network may be able to view and download your indexed media.", flush=True)
+    print("Do not use this on public/shared Wi-Fi or enable router port forwarding.", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

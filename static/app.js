@@ -25,6 +25,9 @@ const albumParentInput = document.querySelector("#album-parent");
 let albumCatalog = null;
 let slideshowTimer = null;
 const scanIntervalInput = document.querySelector("#scan-interval");
+const pageSizeInput = document.querySelector("#gallery-page-size");
+const pageSizeOptions = [50, 100, 250, 500];
+const savedPageSize = Number(localStorage.getItem("pictureorg-page-size"));
 const sizeInput = document.querySelector("#thumbnail-size");
 const sizeOutput = document.querySelector("#size-value");
 const savedThumbnailScale = localStorage.getItem("pictureorg-thumbnail-scale");
@@ -48,8 +51,10 @@ let manualAlbums = [];
 let currentAlbum = null;
 let createAlbumWithSelection = false;
 let photos = [];
-let photoOffset = 0;
+let photoPage = 1;
+let photoPageSize = pageSizeOptions.includes(savedPageSize) ? savedPageSize : 250;
 let photoHasMore = false;
+let photoHasPrevious = false;
 let photoLoadingMore = false;
 let viewerIndex = 0;
 let viewerItems = [];
@@ -249,54 +254,83 @@ function renderPhotoTimeline(items, grid) {
   }
 }
 
-async function loadPhotos(mediaType = currentMediaType, append = false) {
+function renderPagination(loadMoreNode, mediaType, itemCount) {
+  loadMoreNode.replaceChildren();
+  const offset = (photoPage - 1) * photoPageSize;
+  if (itemCount === 0) {
+    loadMoreNode.textContent = "No items on this page";
+    return;
+  }
+
+  const previousButton = document.createElement("button");
+  previousButton.type = "button";
+  previousButton.className = "folder-action pagination-button";
+  previousButton.textContent = "Previous";
+  previousButton.disabled = !photoHasPrevious;
+  previousButton.addEventListener("click", () => {
+    loadPhotos(mediaType, photoPage - 1);
+  });
+
+  const label = document.createElement("span");
+  label.className = "pagination-label";
+  label.textContent = `Showing ${offset + 1}-${offset + itemCount}`;
+
+  const nextButton = document.createElement("button");
+  nextButton.type = "button";
+  nextButton.className = "folder-action pagination-button";
+  nextButton.textContent = "Next";
+  nextButton.disabled = !photoHasMore;
+  nextButton.addEventListener("click", () => {
+    loadPhotos(mediaType, photoPage + 1);
+  });
+
+  loadMoreNode.append(previousButton, label, nextButton);
+}
+
+async function loadPhotos(mediaType = currentMediaType, page = 1) {
   currentMediaType = mediaType;
   if (photoLoadingMore) return;
-  if (!append) {
-    photoOffset = 0;
-    photoHasMore = true;
+  photoPage = Math.max(1, page);
+  if (photoPage === 1) {
     photos = [];
   }
-  if (append && !photoHasMore) return;
   photoLoadingMore = true;
   const grid = mediaType === "video" ? videoGrid : photoGrid;
   const emptyState = document.querySelector(
     mediaType === "video" ? "#video-empty-state" : "#photo-empty-state"
   );
   const loadMoreNode = document.querySelector(mediaType === "video" ? "#video-load-more" : "#photo-load-more");
-  if (append) loadMoreNode.textContent = "Loading more…";
+  const pageCountNode = document.querySelector(mediaType === "video" ? "#video-page-count" : "#photo-page-count");
+  loadMoreNode.textContent = "Loading page…";
+  pageCountNode.textContent = `Loading page ${photoPage}…`;
+  const offset = (photoPage - 1) * photoPageSize;
   const query = new URLSearchParams({
-    limit: append ? "100" : "500", offset: String(photoOffset),
+    limit: String(photoPageSize), offset: String(offset),
     q: searchInput.value, type: mediaType,
     date_from: dateFromInput.value, date_to: dateToInput.value,
     sort: sortOrderInput.value,
   });
   try {
     const data = await api(`/api/photos?${query}`);
-    photos = append ? photos.concat(data.photos) : data.photos;
-    photoOffset = photos.length;
-    photoHasMore = data.photos.length === (append ? 100 : 500);
+    photos = data.photos;
+    photoHasMore = data.has_more === true;
+    photoHasPrevious = photoPage > 1;
     if (mediaType === "photo") renderPhotoTimeline(photos, grid);
     else renderMediaCards(photos, grid);
     emptyState.classList.toggle("hidden", photos.length > 0);
-    loadMoreNode.textContent = photoHasMore ? "Scroll to load 100 more…" : (photos.length ? "All items loaded" : "");
+    const itemLabel = photos.length === 1 ? "item" : "items";
+    pageCountNode.textContent = `Page ${photoPage} · ${photos.length} ${itemLabel} loaded`;
+    renderPagination(loadMoreNode, mediaType, photos.length);
     updateSelectionToolbar();
     await refreshStats();
   } catch (error) {
-    loadMoreNode.textContent = "Could not load more items";
-    if (!append) showToast(error.message);
+    loadMoreNode.textContent = "Could not load this page";
+    pageCountNode.textContent = `Page ${photoPage} failed to load`;
+    showToast(error.message);
   } finally {
     photoLoadingMore = false;
   }
 }
-
-const galleryLoadObserver = new IntersectionObserver(entries => {
-  if (!entries.some(entry => entry.isIntersecting) || !photoHasMore || photoLoadingMore) return;
-  const activeView = document.querySelector("#videos-view:not(.hidden)") ? "video" : "photo";
-  loadPhotos(activeView, true);
-}, { rootMargin: "900px 0px" });
-galleryLoadObserver.observe(document.querySelector("#photo-load-more"));
-galleryLoadObserver.observe(document.querySelector("#video-load-more"));
 
 let duplicatePollTimer = null;
 let similarPollTimer = null;
@@ -662,6 +696,8 @@ function renderViewer() {
   if (!photo) return;
   const content = document.querySelector("#dialog-content");
   content.replaceChildren();
+  const mediaFrame = document.createElement("div");
+  mediaFrame.className = "viewer-media-frame";
   let media;
   if (photo.media_type === "video") {
     media = document.createElement("video");
@@ -675,6 +711,7 @@ function renderViewer() {
     media.alt = photo.filename;
     media.style.transform = `scale(${viewerZoom})`;
   }
+  mediaFrame.append(media);
   const metadata = document.createElement("div");
   metadata.className = "metadata";
   metadata.innerHTML = [
@@ -684,7 +721,7 @@ function renderViewer() {
     ["Location", photo.latitude != null && photo.longitude != null
       ? `${photo.latitude.toFixed(5)}, ${photo.longitude.toFixed(5)}` : "Unknown"],
   ].map(([label, value]) => `<p><strong>${label}</strong>${escapeHtml(String(value))}</p>`).join("");
-  content.append(media, metadata);
+  content.append(mediaFrame, metadata);
   document.querySelector("#viewer-position").textContent = `${viewerIndex + 1} of ${viewerItems.length} · ${photo.filename}`;
   document.querySelector("#viewer-prev").disabled = viewerIndex <= 0;
   document.querySelector("#viewer-next").disabled = viewerIndex >= viewerItems.length - 1;
@@ -1331,6 +1368,7 @@ scanIntervalInput.addEventListener("change", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scan_interval: requestedInterval }),
     });
+
     scanInterval = data.scan_interval;
     scanIntervalInput.value = scanInterval;
     showToast(
@@ -1342,6 +1380,19 @@ scanIntervalInput.addEventListener("change", async () => {
     scanIntervalInput.value = scanInterval;
     showToast(error.message);
   }
+});
+
+pageSizeInput.value = String(photoPageSize);
+pageSizeInput.addEventListener("change", () => {
+  const requestedSize = Number(pageSizeInput.value);
+  if (!pageSizeOptions.includes(requestedSize)) {
+    pageSizeInput.value = String(photoPageSize);
+    showToast("Choose a supported gallery page size.");
+    return;
+  }
+  photoPageSize = requestedSize;
+  localStorage.setItem("pictureorg-page-size", String(photoPageSize));
+  showToast(`Gallery page size saved: ${photoPageSize} items`);
 });
 
 sizeInput.addEventListener("input", () => setThumbnailScale(Number(sizeInput.value)));

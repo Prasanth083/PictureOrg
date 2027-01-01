@@ -1,0 +1,13 @@
+PictureOrg 1.9.14 deployment package
+
+1. Stop the running PictureOrg server.
+2. Back up the server's data folder, especially pictureorg.db and thumbnails.
+3. Extract this ZIP into the existing PictureOrg application folder and allow
+   application files to be overwritten.
+4. Keep the existing data and models folders; this package contains neither.
+5. Run Install.bat only if dependencies need to be installed or updated, then
+   start PictureOrg with Run.bat.
+
+The package preserves the 1.9.9 application features and includes configurable
+gallery pagination, viewer zoom containment, visible navigation controls, and
+the close-button placement fix. Existing data and models are not included.

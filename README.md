@@ -1,4 +1,4 @@
-# PictureOrg 1.4 – Places / Interactive Photo Map
+# PictureOrg 1.9.9 – Faster Thumbnail Reconciliation
 
 This release builds on PictureOrg 1.3 and adds a Places view for photos with embedded GPS coordinates.
 
@@ -267,3 +267,88 @@ The database change is additive and is applied automatically at startup. Back up
 - If the original file is found again within the seven-day grace period, PictureOrg restores it and clears `missing_since`.
 - Existing missing records from older databases start their seven-day grace period when this version is first launched; their age is not guessed.
 - Original media files are never deleted, moved or modified. Only PictureOrg's own thumbnail cache is removed.
+
+
+## PictureOrg 1.9.2 – Wi-Fi / local network access
+- The server now listens on all local network interfaces so phones, tablets and other computers on the same LAN can connect.
+- Run.bat checks for a dedicated Windows Firewall rule and requests administrator approval once when the rule is missing. The rule allows TCP port 41731 from the local subnet only, on the Private network profile, and is limited to this installation's Python executable.
+- Run.bat continues to start the server if firewall approval is cancelled or unavailable; local access still works, but Windows may block other devices.
+- The server console displays the local PC URL and detected LAN IPv4 address(es).
+- No router port forwarding or public internet exposure is configured. Do not use this unauthenticated server on public/shared Wi-Fi: devices permitted on the same LAN may be able to browse and download indexed media.
+- If Windows classifies the Wi-Fi as a Public network, LAN access remains blocked by design until the network is changed to Private or firewall policy is deliberately adjusted.
+- No database migration or media changes. Existing features, database records, thumbnails, face models and original media are preserved.
+
+## PictureOrg 1.9.3 – Year/month thumbnail storage
+
+- Stores generated photo/video thumbnails under `data/thumbnails/YYYY/MM/` using the media capture date.
+- Media without a usable capture date is stored under `data/thumbnails/unknown-date/`.
+- Adds a `thumbnail_path` database column containing a path relative to the thumbnail cache; image bytes remain ordinary JPEG files, not SQLite BLOBs.
+- On upgrade, existing flat thumbnail JPEGs are moved into the new folders without regenerating them, and database paths are updated.
+- Thumbnail regeneration, date changes and the seven-day missing-file cleanup now use the stored relative paths.
+- Original media, photo IDs, album memberships, People data, face corrections, duplicate data and other user records are preserved.
+- The migration does not rescan original media. Keep a backup of `data/pictureorg.db` and `data/thumbnails` before upgrading.
+
+## PictureOrg 1.9.4 – Capture-date thumbnail migration fix
+
+- Correctly recognizes camera EXIF dates in `YYYY:MM:DD` format, as well as `YYYY-MM-DD` and `YYYY/MM/DD` formats.
+- Re-evaluates existing `thumbnail_path` values on startup and moves thumbnails previously placed in `unknown-date/` into the correct year/month directory when the database contains a usable capture date.
+- The migration is safe to run repeatedly, updates only thumbnail cache files and the thumbnail path column, and does not regenerate thumbnails or rescan original media.
+- Records without a valid capture year/month remain under `unknown-date/`.
+
+
+## PictureOrg 1.9.6 – ID-based face thumbnail storage
+- Face-crop thumbnails are stored separately under `data/thumbnails/faces/` using stable face-record IDs, for example `faces/face_123.jpg`. Face crops are not grouped by date.
+- On startup, existing flat face crops and the intermediate 1.9.5 `faces/<year>/<month>/` or `faces/unknown-date/` layout are consolidated into the ID-based folder without regenerating images.
+- Face IDs, people assignments, embeddings, corrections, and source media are unchanged.
+- The seven-day missing-file cleanup removes the corresponding ID-based face-cache files.
+- No new database migration is required; the cache path is deterministically derived from the face-record ID.
+
+
+## PictureOrg 1.9.7 – Person-organized face thumbnails
+- Face-crop cache files are organized by current People group: `data/thumbnails/faces/persons/person_<person_id>/face_<face_id>.jpg`.
+- Face detections without a valid person assignment use `data/thumbnails/faces/unassigned/face_<face_id>.jpg`.
+- The database face-record ID remains the identity; person folders are only a cache organization strategy.
+- Startup migration consolidates existing flat ID-based and intermediate date-based face caches into the current person folders without regenerating crops.
+- Single-face split, bulk split, bulk move and whole-person merge move existing cached crops to the destination folder.
+- Face records, person IDs, embeddings, feedback/correction history and original media are preserved. No face rescan is required.
+- No ONNX models included.
+
+
+## PictureOrg 1.9.8 – Thumbnail storage reconciliation
+- Reconciles regular photo/video thumbnail files against each photo's database ID and current capture date on startup. Misfiled cache files are moved into the correct `YYYY/MM` folder; the database `thumbnail_path` is corrected.
+- If the database capture date is missing or invalid, PictureOrg checks the original image's embedded EXIF capture date and restores a valid date when available. It does not substitute the Windows file-modified timestamp, which could misdate copied or edited photos.
+- Records with no recoverable capture date remain in `unknown-date/` and are counted in the reconciliation report.
+- Reconciles face crops by face-record ID and current person assignment into `faces/persons/person_<person_id>/face_<face_id>.jpg` or `faces/unassigned/`.
+- Face-crop files without a matching face record are preserved under `faces/orphaned/` for inspection; they are not silently deleted.
+- Writes `data/thumbnail_reconciliation_report.json` with counts for moved, recovered, missing, undated and orphaned thumbnails. Startup also prints a concise summary.
+- The migration is repeatable and moves existing cache files rather than regenerating them. It does not rescan the library or modify original media, photo IDs, albums, People assignments, embeddings or correction history.
+- Back up `data/pictureorg.db` and `data/thumbnails` before upgrading. No ONNX models are included.
+
+
+## PictureOrg 1.9.9 – Faster thumbnail reconciliation
+- Fixes a scalability issue in 1.9.8: the previous reconciliation recursively searched the entire thumbnail tree separately for each photo and face.
+- Builds a filename index with a single directory walk per reconciliation phase, then matches records using indexed lookups.
+- Prints progress at startup while indexing and after each 1,000 photo/face records.
+- Keeps the 1.9.8 date recovery, person-organized face folders, orphan preservation, and JSON report behavior.
+- Does not regenerate thumbnails, rescan media, or modify original files.
+
+## PictureOrg 1.9.10 – Paginated gallery loading
+- Photos and videos load 250 items per page instead of continuously appending items while scrolling.
+- Previous and Next controls navigate between pages; search, date filters and sorting return to page 1.
+- The API indicates whether a following page exists without loading it into the browser.
+- Preserves the 1.9.9 thumbnail reconciliation, Wi-Fi access and other existing features.
+
+## PictureOrg 1.9.11 – Gallery page item count
+- Photos and Videos show the current page number and actual number of loaded items in the view heading.
+- Loading and request-error states are also shown next to the page count.
+
+## PictureOrg 1.9.12 – Configurable gallery page size
+- Settings allows choosing 50, 100, 250 or 500 items per Photos/Videos page.
+- The preference is saved in browser local storage and applies on the next gallery load.
+
+## PictureOrg 1.9.13 – Viewer zoom and navigation layout
+- Photo zoom stays within a scrollable media frame instead of overflowing over the viewer and metadata.
+- Viewer navigation controls wrap on narrow screens so both arrow buttons remain visible.
+
+## PictureOrg 1.9.14 – Viewer close-button placement
+- Moves the close button into the viewer toolbar after navigation controls, preventing it from overlapping the Next arrow.

@@ -100,6 +100,7 @@
       <div class="summary">
         <h1>Photos</h1>
         <span id="photo-stats"></span>
+        <span id="photo-page-count" class="gallery-page-count" aria-live="polite"></span>
       </div>
       <div id="photo-grid" class="photo-grid timeline-grid"></div>
       <div id="photo-load-more" class="load-more-status" aria-live="polite"></div>
@@ -112,6 +113,7 @@
       <div class="summary">
         <h1>Videos</h1>
         <span id="video-stats"></span>
+        <span id="video-page-count" class="gallery-page-count" aria-live="polite"></span>
       </div>
       <div id="video-grid" class="photo-grid"></div>
       <div id="video-load-more" class="load-more-status" aria-live="polite"></div>
@@ -227,12 +229,21 @@
         </select>
         <p>Scheduled scans run only while the PictureOrg server is running. The first run starts after the selected interval; a scheduled run is skipped if another scan is active.</p>
       </div>
+      <div class="scan-settings">
+        <label for="gallery-page-size">Items per gallery page</label>
+        <select id="gallery-page-size">
+          <option value="50">50 items</option>
+          <option value="100">100 items</option>
+          <option value="250">250 items</option>
+          <option value="500">500 items</option>
+        </select>
+        <p>Controls how many photos or videos load per page. This preference is saved in this browser.</p>
+      </div>
       <div id="folder-list" class="folder-list"></div>
     </section>
   </main>
 
   <dialog id="photo-dialog">
-    <button id="close-dialog" class="close" aria-label="Close">&times;</button>
     <div class="viewer-toolbar">
       <span id="viewer-position"></span>
       <div>
@@ -242,6 +253,7 @@
         <button id="viewer-zoom-in" class="folder-action" type="button" aria-label="Zoom in">+</button>
         <button id="viewer-next" class="folder-action" type="button" aria-label="Next photo">→</button>
         <button id="viewer-slideshow-toggle" class="folder-action hidden" type="button">Pause slideshow</button>
+        <button id="close-dialog" class="folder-action viewer-close" type="button" aria-label="Close">&times;</button>
       </div>
     </div>
     <div id="dialog-content"></div>
